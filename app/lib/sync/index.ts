@@ -1,4 +1,9 @@
-export { performSync } from "./sync-engine";
+export {
+  performSync,
+  overwriteRemoteData,
+  gistRemote,
+  type SyncRemote,
+} from "./sync-engine";
 export type {
   SyncStatus,
   SyncResult,

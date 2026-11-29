@@ -89,13 +89,31 @@ export async function uploadJsonToGist(
 }
 
 /**
- * Downloads JSON data from a GitHub Gist
- * @param options - Optional configuration for the download
- * @returns Promise that resolves to the JSON data, or null if failed
+ * Result of reading a file from a Gist.
+ * - `found`: file exists and was parsed (and decrypted if needed)
+ * - `missing`: Gist is reachable but has no such file yet
+ * - `error`: anything else (network, HTTP, parse, decrypt); the file may
+ *   exist, so callers must NOT treat this as "no data"
  */
-export async function downloadJsonFromGist(
+export type GistDownloadResult =
+  | { status: "found"; data: any }
+  | { status: "missing" }
+  | { status: "error"; error: string };
+
+const downloadError = (error: string): GistDownloadResult => {
+  console.error(`GitHub Gist sync: ${error}`);
+  return { status: "error", error };
+};
+
+/**
+ * Downloads and parses a JSON file from a GitHub Gist.
+ *
+ * The Gist API returns at most ~1MB of each file's content and marks larger
+ * files as `truncated`; in that case the full file is fetched from `raw_url`.
+ */
+export async function fetchGistFile(
   options: DownloadOptions = {}
-): Promise<any | null> {
+): Promise<GistDownloadResult> {
   const { token: storedToken, gistId: storedGistId } = getGitHubCredentials();
 
   // Use provided credentials or fall back to stored ones
@@ -103,14 +121,14 @@ export async function downloadJsonFromGist(
   const gistId = options.gistId || storedGistId;
 
   if (!token || !gistId) {
-    console.error(
-      "GitHub Gist sync: Missing GitHub token or Gist ID. Please configure sync in settings."
+    return downloadError(
+      "Missing GitHub token or Gist ID. Please configure sync in settings."
     );
-    return null;
   }
 
   const filename = options.filename || "data.json";
 
+  let fileContent: string;
   try {
     const response = await fetch(`https://api.github.com/gists/${gistId}`, {
       method: "GET",
@@ -123,63 +141,85 @@ export async function downloadJsonFromGist(
 
     if (!response.ok) {
       const errorData = await response.text();
-      console.error(
-        `Failed to download from Gist: ${response.status} ${response.statusText}`,
-        errorData
+      console.error(errorData);
+      return downloadError(
+        `Failed to download from Gist: ${response.status} ${response.statusText}`
       );
-      return null;
     }
 
     const gistData: GistResponse = await response.json();
+    const file = gistData.files?.[filename];
 
-    if (!gistData.files[filename]) {
-      console.error(`File "${filename}" not found in Gist`);
-      return null;
+    if (!file) {
+      console.log(`File "${filename}" not found in Gist`);
+      return { status: "missing" };
     }
 
-    const fileContent = gistData.files[filename].content;
-
-    try {
-      const parsedData = JSON.parse(fileContent);
-
-      // Check if the data is encrypted and decrypt if needed
-      if (isEncryptedEnvelope(parsedData)) {
-        if (!token) {
-          console.error(
-            "Encrypted data found but no token available for decryption"
-          );
-          return null;
-        }
-
-        try {
-          const decryptedData = await extractFromEncryptedEnvelope(
-            parsedData,
-            token
-          );
-          console.log("Data successfully decrypted after download");
-          return decryptedData;
-        } catch (decryptError) {
-          console.error("Failed to decrypt data:", decryptError);
-          // Check if encryption is disabled locally but data is encrypted
-          if (!isEncryptionEnabled()) {
-            console.warn(
-              "Data is encrypted but encryption is disabled locally. Enable encryption in settings to decrypt."
-            );
-          }
-          return null;
-        }
+    if (file.truncated) {
+      // Raw URLs are unguessable and served with permissive CORS; no auth
+      // header so the request stays simple (no preflight)
+      const rawResponse = await fetch(file.raw_url);
+      if (!rawResponse.ok) {
+        return downloadError(
+          `Failed to download full file from Gist: ${rawResponse.status} ${rawResponse.statusText}`
+        );
       }
-
-      console.log(`Successfully downloaded JSON from Gist (${filename})`);
-      return parsedData;
-    } catch (parseError) {
-      console.error("Failed to parse JSON from Gist:", parseError);
-      return null;
+      fileContent = await rawResponse.text();
+    } else {
+      fileContent = file.content;
     }
   } catch (error) {
-    console.error("Error downloading from Gist:", error);
-    return null;
+    return downloadError(
+      `Error downloading from Gist: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
+
+  let parsedData: any;
+  try {
+    parsedData = JSON.parse(fileContent);
+  } catch (parseError) {
+    return downloadError(
+      `Failed to parse JSON from Gist: ${parseError instanceof Error ? parseError.message : String(parseError)}`
+    );
+  }
+
+  // Check if the data is encrypted and decrypt if needed
+  if (isEncryptedEnvelope(parsedData)) {
+    try {
+      const decryptedData = await extractFromEncryptedEnvelope(
+        parsedData,
+        token
+      );
+      console.log("Data successfully decrypted after download");
+      return { status: "found", data: decryptedData };
+    } catch (decryptError) {
+      // Check if encryption is disabled locally but data is encrypted
+      if (!isEncryptionEnabled()) {
+        console.warn(
+          "Data is encrypted but encryption is disabled locally. Enable encryption in settings to decrypt."
+        );
+      }
+      return downloadError(
+        `Failed to decrypt data: ${decryptError instanceof Error ? decryptError.message : String(decryptError)}`
+      );
+    }
+  }
+
+  console.log(`Successfully downloaded JSON from Gist (${filename})`);
+  return { status: "found", data: parsedData };
+}
+
+/**
+ * Downloads JSON data from a GitHub Gist
+ * @param options - Optional configuration for the download
+ * @returns Promise that resolves to the parsed data, or null if the file is
+ *   missing or couldn't be read (use fetchGistFile to tell those apart)
+ */
+export async function downloadJsonFromGist(
+  options: DownloadOptions = {}
+): Promise<any | null> {
+  const result = await fetchGistFile(options);
+  return result.status === "found" ? result.data : null;
 }
 
 /**

@@ -216,6 +216,14 @@ export async function setLastChangeDate(date?: Date): Promise<void> {
   });
 }
 
+export const REPLACED_AT_KEY = "replacedAt";
+
+export async function getReplacedAt(): Promise<Date | null> {
+  const db = await getDB();
+  const metadata = await db.get("metadata", REPLACED_AT_KEY);
+  return metadata ? new Date(metadata.value) : null;
+}
+
 export async function getOnboardingCompleted(): Promise<boolean> {
   const db = await getDB();
   const metadata = await db.get("metadata", "onboardingCompleted");

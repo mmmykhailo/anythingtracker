@@ -24,16 +24,12 @@ import {
   CardTitle,
 } from "~/components/ui/card";
 import { Separator } from "~/components/ui/separator";
+import { ImportDataDialog } from "~/components/settings/ImportDataDialog";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "~/components/ui/dialog";
-import { exportAllData } from "~/lib/data-operations";
-import { importData, validateExportData } from "~/lib/data";
+  exportAllData,
+  importUserData,
+  type ImportMode,
+} from "~/lib/data-operations";
 import { debouncedDataChange } from "~/lib/data-change-events";
 import { DevUtils } from "~/components/settings/dev-utils";
 import { isSyncConfigured } from "~/lib/github-gist-sync";
@@ -61,42 +57,48 @@ export async function clientAction({ request }: ClientActionFunctionArgs) {
     }
 
     if (intent === "import") {
-      const file = formData.get("file");
-      if (!file || !(file instanceof File)) {
+      try {
+        const file = formData.get("file");
+        if (!file || !(file instanceof File)) {
+          throw new Error("No file selected");
+        }
+
+        const text = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (e) => resolve(e.target?.result as string);
+          reader.onerror = () => reject(new Error("Failed to read file"));
+          reader.readAsText(file);
+        });
+
+        let data: unknown;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new Error("File is not valid JSON");
+        }
+
+        const mode: ImportMode =
+          formData.get("mode") === "replace" ? "replace" : "merge";
+        await importUserData(data, mode);
+        debouncedDataChange.dispatch("data_imported");
+
+        return {
+          success: true,
+          message:
+            mode === "replace"
+              ? "Data replaced successfully"
+              : "Data merged successfully",
+          intent: "import",
+        };
+      } catch (error) {
+        console.error("Import failed:", error);
         return {
           success: false,
-          message: "No file selected",
+          message:
+            error instanceof Error ? error.message : "Failed to import data",
           intent: "import",
         };
       }
-
-      const text = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (e) => resolve(e.target?.result as string);
-        reader.onerror = () => reject(new Error("Failed to read file"));
-        reader.readAsText(file);
-      });
-
-      const data = JSON.parse(text);
-
-      if (!validateExportData(data)) {
-        return {
-          success: false,
-          message: "Invalid data format",
-          intent: "import",
-        };
-      }
-
-      const replace = formData.get("mode") === "replace";
-      await importData(data, replace);
-      debouncedDataChange.dispatch("data_imported");
-
-      return {
-        success: true,
-        message: "Data imported successfully",
-        shouldReload: true,
-        intent: "import",
-      };
     }
 
     if (intent === "toggleHiddenTrackers") {
@@ -159,6 +161,15 @@ export default function SettingsPage() {
     transientActionData?.success &&
     "intent" in transientActionData &&
     transientActionData.intent === "import";
+  // Kept until the next action, unlike transient success state
+  const importError =
+    !isImporting &&
+    actionData &&
+    !actionData.success &&
+    "intent" in actionData &&
+    actionData.intent === "import"
+      ? actionData.message
+      : null;
 
   const handleExport = async () => {
     const formData = new FormData();
@@ -178,7 +189,7 @@ export default function SettingsPage() {
     event.target.value = "";
   };
 
-  const handleImportConfirm = (mode: "merge" | "replace") => {
+  const handleImportConfirm = (mode: ImportMode) => {
     if (!pendingImportFile) return;
 
     const formData = new FormData();
@@ -264,53 +275,12 @@ export default function SettingsPage() {
                 className="hidden"
                 onChange={handleFileChange}
               />
-              <Dialog
-                open={pendingImportFile !== null}
-                onOpenChange={(open) => {
-                  if (!open) setPendingImportFile(null);
-                }}
-              >
-                <DialogContent>
-                  <DialogHeader>
-                    <DialogTitle>Import data</DialogTitle>
-                    <DialogDescription>
-                      How should "{pendingImportFile?.name}" be imported?
-                    </DialogDescription>
-                  </DialogHeader>
-                  <div className="flex flex-col gap-3 text-sm text-muted-foreground">
-                    <p>
-                      <span className="font-medium text-foreground">Merge</span>{" "}
-                      adds new trackers and entries from the file and keeps
-                      your existing data. Changes to existing trackers' type or
-                      parent are not applied.
-                    </p>
-                    <p>
-                      <span className="font-medium text-foreground">
-                        Replace
-                      </span>{" "}
-                      deletes all your current trackers and entries and loads
-                      the file as is. This cannot be undone.
-                    </p>
-                    {syncConfigured && (
-                      <p>
-                        GitHub Sync is configured: on the next sync, data from
-                        the Gist is merged back into the result.
-                      </p>
-                    )}
-                  </div>
-                  <DialogFooter>
-                    <Button
-                      variant="destructive"
-                      onClick={() => handleImportConfirm("replace")}
-                    >
-                      Replace all data
-                    </Button>
-                    <Button onClick={() => handleImportConfirm("merge")}>
-                      Merge
-                    </Button>
-                  </DialogFooter>
-                </DialogContent>
-              </Dialog>
+              <ImportDataDialog
+                file={pendingImportFile}
+                syncConfigured={syncConfigured}
+                onCancel={() => setPendingImportFile(null)}
+                onConfirm={handleImportConfirm}
+              />
               <Button
                 variant="outline"
                 onClick={handleImportClick}
@@ -332,6 +302,11 @@ export default function SettingsPage() {
                   </>
                 )}
               </Button>
+              {importError && (
+                <p role="alert" className="text-sm text-destructive">
+                  Import failed: {importError}
+                </p>
+              )}
               <div className="text-xs text-muted-foreground mt-2">
                 Download creates a JSON file with all your trackers and history.
                 Import might break existing data. Please backup your data before
