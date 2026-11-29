@@ -11,7 +11,6 @@ import {
   useNavigation,
   useSubmit,
   useActionData,
-  Form,
 } from "react-router";
 import type { ClientActionFunctionArgs } from "react-router";
 import { Button } from "~/components/ui/button";
@@ -25,6 +24,14 @@ import {
   CardTitle,
 } from "~/components/ui/card";
 import { Separator } from "~/components/ui/separator";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "~/components/ui/dialog";
 import { exportAllData } from "~/lib/data-operations";
 import { importData, validateExportData } from "~/lib/data";
 import { debouncedDataChange } from "~/lib/data-change-events";
@@ -80,7 +87,8 @@ export async function clientAction({ request }: ClientActionFunctionArgs) {
         };
       }
 
-      await importData(data);
+      const replace = formData.get("mode") === "replace";
+      await importData(data, replace);
       debouncedDataChange.dispatch("data_imported");
 
       return {
@@ -126,7 +134,9 @@ export default function SettingsPage() {
   const actionData = useActionData<typeof clientAction>();
   const transientActionData = useStateWithDelayedReset(actionData);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const importFormRef = useRef<HTMLFormElement>(null);
+  const [pendingImportFile, setPendingImportFile] = useState<File | null>(
+    null
+  );
   const [showHiddenTrackers, setShowHiddenTrackersState] = useState(
     getShowHiddenTrackers()
   );
@@ -164,16 +174,20 @@ export default function SettingsPage() {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    if (!confirm("Import data? This will replace all existing data.")) {
-      event.target.value = "";
-      return;
-    }
-
-    if (importFormRef.current) {
-      submit(importFormRef.current, { method: "post" });
-    }
-
+    setPendingImportFile(file);
     event.target.value = "";
+  };
+
+  const handleImportConfirm = (mode: "merge" | "replace") => {
+    if (!pendingImportFile) return;
+
+    const formData = new FormData();
+    formData.append("intent", "import");
+    formData.append("mode", mode);
+    formData.append("file", pendingImportFile);
+    submit(formData, { method: "post", encType: "multipart/form-data" });
+
+    setPendingImportFile(null);
   };
 
   const getGitHubSyncStatus = () => {
@@ -243,20 +257,60 @@ export default function SettingsPage() {
                   </>
                 )}
               </Button>
-              <Form
-                ref={importFormRef}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json"
                 className="hidden"
-                encType="multipart/form-data"
+                onChange={handleFileChange}
+              />
+              <Dialog
+                open={pendingImportFile !== null}
+                onOpenChange={(open) => {
+                  if (!open) setPendingImportFile(null);
+                }}
               >
-                <input type="hidden" name="intent" value="import" />
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  name="file"
-                  accept=".json"
-                  onChange={handleFileChange}
-                />
-              </Form>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Import data</DialogTitle>
+                    <DialogDescription>
+                      How should "{pendingImportFile?.name}" be imported?
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="flex flex-col gap-3 text-sm text-muted-foreground">
+                    <p>
+                      <span className="font-medium text-foreground">Merge</span>{" "}
+                      adds new trackers and entries from the file and keeps
+                      your existing data. Changes to existing trackers' type or
+                      parent are not applied.
+                    </p>
+                    <p>
+                      <span className="font-medium text-foreground">
+                        Replace
+                      </span>{" "}
+                      deletes all your current trackers and entries and loads
+                      the file as is. This cannot be undone.
+                    </p>
+                    {syncConfigured && (
+                      <p>
+                        GitHub Sync is configured: on the next sync, data from
+                        the Gist is merged back into the result.
+                      </p>
+                    )}
+                  </div>
+                  <DialogFooter>
+                    <Button
+                      variant="destructive"
+                      onClick={() => handleImportConfirm("replace")}
+                    >
+                      Replace all data
+                    </Button>
+                    <Button onClick={() => handleImportConfirm("merge")}>
+                      Merge
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
               <Button
                 variant="outline"
                 onClick={handleImportClick}
