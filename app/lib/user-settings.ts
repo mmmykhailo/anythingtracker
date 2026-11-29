@@ -8,6 +8,30 @@ export const SETTINGS_KEYS = {
 } as const;
 
 /**
+ * Fired on window when sync settings (token, Gist ID, encryption) change in
+ * this tab. Other tabs get a native "storage" event instead.
+ */
+export const SYNC_SETTINGS_CHANGE_EVENT = "anythingtracker:syncsettingschange";
+
+const SYNC_SETTINGS_KEYS: readonly string[] = [
+  SETTINGS_KEYS.GITHUB_TOKEN,
+  SETTINGS_KEYS.GIST_ID,
+  SETTINGS_KEYS.ENCRYPTION_ENABLED,
+];
+
+/**
+ * Whether a localStorage key holds a sync setting
+ */
+export function isSyncSettingsKey(key: string | null): boolean {
+  return key !== null && SYNC_SETTINGS_KEYS.includes(key);
+}
+
+function notifySyncSettingsChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(SYNC_SETTINGS_CHANGE_EVENT));
+}
+
+/**
  * Get a value from localStorage safely
  * @param key - The localStorage key
  * @returns The value or null if not found
@@ -67,6 +91,7 @@ export function getGithubToken(): string | null {
  */
 export function setGithubToken(token: string): void {
   setLocalStorageItem(SETTINGS_KEYS.GITHUB_TOKEN, token);
+  notifySyncSettingsChanged();
 }
 
 /**
@@ -74,6 +99,7 @@ export function setGithubToken(token: string): void {
  */
 export function removeGithubToken(): void {
   removeLocalStorageItem(SETTINGS_KEYS.GITHUB_TOKEN);
+  notifySyncSettingsChanged();
 }
 
 /**
@@ -90,6 +116,7 @@ export function getGistId(): string | null {
  */
 export function setGistId(gistId: string): void {
   setLocalStorageItem(SETTINGS_KEYS.GIST_ID, gistId);
+  notifySyncSettingsChanged();
 }
 
 /**
@@ -97,6 +124,7 @@ export function setGistId(gistId: string): void {
  */
 export function removeGistId(): void {
   removeLocalStorageItem(SETTINGS_KEYS.GIST_ID);
+  notifySyncSettingsChanged();
 }
 
 /**
@@ -114,4 +142,5 @@ export function getEncryptionEnabled(): boolean {
  */
 export function setEncryptionEnabled(enabled: boolean): void {
   setLocalStorageItem(SETTINGS_KEYS.ENCRYPTION_ENABLED, enabled.toString());
+  notifySyncSettingsChanged();
 }
