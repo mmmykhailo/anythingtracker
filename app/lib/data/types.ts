@@ -23,6 +23,8 @@ export interface ExportData {
       comment?: string;
       createdAt: string;
       deletedAt?: string;
+      /** For a copy in a parent tracker: id of the child entry it mirrors */
+      sourceEntryId?: string;
     }>;
   }>;
   tags: Array<{

@@ -28,7 +28,9 @@ export function validateExportData(data: any): data is ExportData {
             typeof entry.value === "number" &&
             typeof entry.createdAt === "string" &&
             (entry.comment === undefined || typeof entry.comment === "string") &&
-            (entry.deletedAt === undefined || typeof entry.deletedAt === "string")
+            (entry.deletedAt === undefined || typeof entry.deletedAt === "string") &&
+            (entry.sourceEntryId === undefined ||
+              typeof entry.sourceEntryId === "string")
         ) &&
         (tracker.deletedAt === undefined ||
           typeof tracker.deletedAt === "string")
