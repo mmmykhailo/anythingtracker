@@ -2,9 +2,9 @@ import { Clock } from "@phosphor-icons/react";
 import { useMemo } from "react";
 import { HistoryDateGroup } from "./HistoryDateGroup";
 import { trackerTypesLabels, type Tracker } from "~/lib/trackers";
-import type { HistoryEntry } from "~/lib/history";
-import { toDisplayValue } from "~/lib/number-conversions";
-import { format, subDays } from "date-fns";
+import { calculatePeriodTotals, type HistoryEntry } from "~/lib/history";
+import { formatStoredValue } from "~/lib/number-conversions";
+import { useToday } from "~/lib/hooks/useToday";
 
 type TrackerHistoryProps = {
   history: HistoryEntry[];
@@ -48,52 +48,21 @@ export function TrackerHistory(props: TrackerHistoryProps) {
     }));
   };
 
+  // Changes at midnight, so the periods move on while the page stays open
+  const today = useToday();
+
   const periodTotals = useMemo(() => {
-    const today = new Date();
-    const todayStr = format(today, "yyyy-MM-dd");
-    const weekAgoStr = format(subDays(today, 6), "yyyy-MM-dd"); // 7 days including today
-    const monthAgoStr = format(subDays(today, 29), "yyyy-MM-dd"); // 30 days including today
-    const yearAgoStr = format(subDays(today, 364), "yyyy-MM-dd"); // 365 days including today
-
-    let weekTotal = 0;
-    let monthTotal = 0;
-    let yearTotal = 0;
-
-    let weekCount = 0;
-    let monthCount = 0;
-    let yearCount = 0;
-
-    history.forEach((entry) => {
-      const entryDate = entry.date;
-      if (entryDate >= weekAgoStr && entryDate <= todayStr) {
-        weekTotal += entry.value;
-        weekCount++;
-      }
-      if (entryDate >= monthAgoStr && entryDate <= todayStr) {
-        monthTotal += entry.value;
-        monthCount++;
-      }
-      if (entryDate >= yearAgoStr && entryDate <= todayStr) {
-        yearTotal += entry.value;
-        yearCount++;
-      }
+    const totals = calculatePeriodTotals(history, today);
+    const format = ({ total, entriesCount }: (typeof totals)["week"]) => ({
+      total: formatStoredValue(total, tracker.type),
+      entriesCount,
     });
-
     return {
-      week: {
-        total: toDisplayValue(weekTotal, tracker.type),
-        entriesCount: weekCount,
-      },
-      month: {
-        total: toDisplayValue(monthTotal, tracker.type),
-        entriesCount: monthCount,
-      },
-      year: {
-        total: toDisplayValue(yearTotal, tracker.type),
-        entriesCount: yearCount,
-      },
+      week: format(totals.week),
+      month: format(totals.month),
+      year: format(totals.year),
     };
-  }, [history, tracker.type]);
+  }, [history, tracker.type, today]);
 
   const unit = trackerTypesLabels[tracker.type].shortest;
 

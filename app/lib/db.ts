@@ -1,6 +1,12 @@
-import { type DBSchema, type IDBPDatabase, openDB } from "idb";
+import {
+  type DBSchema,
+  type IDBPDatabase,
+  type IDBPTransaction,
+  openDB,
+} from "idb";
 import type { Tracker } from "./trackers";
 import { extractHashtagsWithOriginalCasing } from "./tags";
+import { reconcileParentEntries } from "./parent-entries";
 
 // Database schema definition
 interface AnythingTrackerDB extends DBSchema {
@@ -19,6 +25,8 @@ interface AnythingTrackerDB extends DBSchema {
       comment?: string;
       createdAt: Date;
       deletedAt?: Date;
+      /** For a copy in a parent tracker: id of the child entry it mirrors */
+      sourceEntryId?: string;
     };
     indexes: {
       "by-tracker": string;
@@ -51,7 +59,7 @@ interface AnythingTrackerDB extends DBSchema {
 }
 
 const DB_NAME = "AnythingTrackerDB";
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 
 let dbInstance: IDBPDatabase<AnythingTrackerDB> | null = null;
 
@@ -154,6 +162,18 @@ export async function initDB(): Promise<IDBPDatabase<AnythingTrackerDB>> {
           console.log('No "none" type trackers found, skipping migration');
         }
       }
+
+      // Migration: link parent copies to child entries and remove copies left
+      // behind by deleted child entries (v8)
+      if (oldVersion > 0 && oldVersion < 8) {
+        const changed = await reconcileParentEntriesInTransaction(transaction);
+        if (changed > 0) {
+          await transaction.objectStore("metadata").put({
+            key: "lastChangeDate",
+            value: new Date().toISOString(),
+          });
+        }
+      }
     },
     blocked(currentVersion, blockedVersion, event) {
       // Handle version conflicts if needed
@@ -180,6 +200,123 @@ export async function getDB(): Promise<IDBPDatabase<AnythingTrackerDB>> {
     return await initDB();
   }
   return dbInstance;
+}
+
+/** Close the connection, so the next getDB() reopens (and upgrades) it. For tests. */
+export function closeDB(): void {
+  dbInstance?.close();
+  dbInstance = null;
+}
+
+// Upgrade transactions span all stores, so regular ones are opened the same way
+const RECONCILE_STORES = [
+  "trackers",
+  "entries",
+  "entry_tags",
+  "metadata",
+] as const;
+type ReconcileStores = (typeof RECONCILE_STORES)[number][];
+
+/**
+ * Restore links between parent copies and child entries, and soft delete
+ * parent copies whose child entry was deleted (see parent-entries.ts).
+ *
+ * @returns number of changed entries
+ */
+async function reconcileParentEntriesInTransaction(
+  tx: IDBPTransaction<
+    AnythingTrackerDB,
+    ReconcileStores,
+    "readwrite" | "versionchange"
+  >,
+  parentIds?: ReadonlySet<string>
+): Promise<number> {
+  const trackers = await tx.objectStore("trackers").getAll();
+  const entries = await tx.objectStore("entries").getAll();
+
+  const { changed, deletedIds } = reconcileParentEntries(trackers, entries, {
+    cascadeDeletes: !parentIds,
+    parentIds,
+  });
+
+  // Queue all requests at once: awaiting each one makes the first run on
+  // thousands of entries very slow
+  const entriesStore = tx.objectStore("entries");
+  const tagsStore = tx.objectStore("entry_tags");
+  await Promise.all([
+    ...changed.map((entry) => entriesStore.put(entry)),
+    // Deleted entries don't keep tags (same as deleteEntryById)
+    ...deletedIds.map(async (entryId) => {
+      const tagKeys = await tagsStore.index("by-entry").getAllKeys(entryId);
+      await Promise.all(tagKeys.map((key) => tagsStore.delete(key)));
+    }),
+  ]);
+
+  return changed.length;
+}
+
+/**
+ * Bring parent copies of child entries in line with the child entries:
+ * restore missing links and delete copies of deleted child entries.
+ * Runs after import/sync, since data may come from an older app version.
+ */
+export async function reconcileParentEntriesInDB(): Promise<number> {
+  const db = await getDB();
+  const tx = db.transaction([...RECONCILE_STORES], "readwrite");
+  const changed = await reconcileParentEntriesInTransaction(tx);
+  await tx.done;
+  if (changed > 0) {
+    await setLastChangeDate();
+  }
+  return changed;
+}
+
+/**
+ * Find the copy of an entry in the parent tracker. Copies made by older app
+ * versions have no link yet: link the parent's entries first, then look again.
+ */
+async function findParentCopy(parentId: string, sourceEntryId: string) {
+  const db = await getDB();
+  const find = async () =>
+    (await db.getAllFromIndex("entries", "by-tracker", parentId)).find(
+      (e) => e.sourceEntryId === sourceEntryId
+    );
+
+  const linked = await find();
+  if (linked) return linked;
+
+  const tx = db.transaction([...RECONCILE_STORES], "readwrite");
+  await reconcileParentEntriesInTransaction(tx, new Set([parentId]));
+  await tx.done;
+  return find();
+}
+
+/**
+ * Soft delete copies of a deleted entry up the parent chain
+ */
+async function deleteParentCopies(
+  entry: { id: string; trackerId: string },
+  deletedAt: Date
+): Promise<void> {
+  const db = await getDB();
+  let current = entry;
+  const visited = new Set<string>();
+
+  while (!visited.has(current.trackerId)) {
+    visited.add(current.trackerId);
+    const tracker = await db.get("trackers", current.trackerId);
+    if (!tracker?.parentId) return;
+
+    const copy = await findParentCopy(tracker.parentId, current.id);
+    if (!copy) return;
+
+    if (!copy.deletedAt) {
+      copy.deletedAt = deletedAt;
+      await db.put("entries", copy);
+      await deleteEntryTags(copy.id);
+    }
+    current = copy;
+  }
 }
 
 // Generate unique ID
@@ -527,6 +664,7 @@ export async function deleteEntry(
     if (!entry.deletedAt) {
       entry.deletedAt = new Date();
       await db.put("entries", entry);
+      await deleteParentCopies(entry, entry.deletedAt);
       // Hard delete tags
       await deleteEntryTags(entry.id);
     }
@@ -569,7 +707,9 @@ export async function createEntry(
   value: number,
   ignoreParent: boolean = false,
   skipDateUpdate: boolean = false,
-  comment?: string
+  comment?: string,
+  /** Set when creating the parent copy of a child entry */
+  sourceEntryId?: string
 ): Promise<void> {
   const db = await getDB();
 
@@ -581,6 +721,7 @@ export async function createEntry(
     value,
     comment,
     createdAt: new Date(),
+    ...(sourceEntryId ? { sourceEntryId } : {}),
   };
 
   await db.put("entries", entry);
@@ -593,7 +734,15 @@ export async function createEntry(
   if (!ignoreParent) {
     const tracker = await getTrackerById(trackerId);
     if (tracker?.parentId) {
-      await createEntry(tracker.parentId, date, value, false, true, comment);
+      await createEntry(
+        tracker.parentId,
+        date,
+        value,
+        false,
+        true,
+        comment,
+        entryId
+      );
     }
   }
 }
@@ -633,6 +782,8 @@ export async function deleteEntryById(entryId: string): Promise<void> {
     // Soft delete entry by setting deletedAt
     entry.deletedAt = new Date();
     await db.put("entries", entry);
+    // Its copies in parent trackers go too, or parent totals stay inflated
+    await deleteParentCopies(entry, entry.deletedAt);
   }
   // Hard delete tags
   await deleteEntryTags(entryId);

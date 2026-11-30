@@ -4,6 +4,7 @@ import {
   setLastChangeDate,
   getDB,
   REPLACED_AT_KEY,
+  reconcileParentEntriesInDB,
 } from "../db";
 import type { TrackerType } from "../trackers";
 import type { ExportData } from "./types";
@@ -23,6 +24,15 @@ export async function importData(
     await clearAndReplace(exportData);
   } else {
     await mergeImportData(exportData);
+  }
+
+  // Data may come from an older app version (e.g. another device via sync)
+  // that kept parent copies of deleted child entries
+  try {
+    await reconcileParentEntriesInDB();
+  } catch (error) {
+    // Imported data is already saved; this only fixes parent totals
+    console.error("Failed to reconcile parent entries after import:", error);
   }
 }
 
@@ -96,6 +106,7 @@ async function clearAndReplace(exportData: ExportData): Promise<void> {
             comment: entry.comment,
             createdAt: new Date(entry.createdAt),
             deletedAt: entry.deletedAt ? new Date(entry.deletedAt) : undefined,
+            sourceEntryId: entry.sourceEntryId,
           })
         );
       }
@@ -266,11 +277,20 @@ async function mergeImportData(exportData: ExportData): Promise<void> {
             comment: entry.comment,
             createdAt: importedCreatedAt,
             deletedAt: entry.deletedAt ? new Date(entry.deletedAt) : undefined,
+            sourceEntryId: entry.sourceEntryId,
           });
         } else if (importedCreatedAt.getTime() === existingCreatedAt.getTime()) {
-          // Same version - sync deletion if present in imported
+          // Same version - sync deletion and parent link if present in imported
+          let changed = false;
           if (entry.deletedAt && !existingEntry.deletedAt) {
             existingEntry.deletedAt = new Date(entry.deletedAt);
+            changed = true;
+          }
+          if (entry.sourceEntryId && !existingEntry.sourceEntryId) {
+            existingEntry.sourceEntryId = entry.sourceEntryId;
+            changed = true;
+          }
+          if (changed) {
             await db.put("entries", existingEntry);
           }
         }
@@ -286,6 +306,7 @@ async function mergeImportData(exportData: ExportData): Promise<void> {
           comment: entry.comment,
           createdAt: new Date(entry.createdAt),
           deletedAt: entry.deletedAt ? new Date(entry.deletedAt) : undefined,
+          sourceEntryId: entry.sourceEntryId,
         });
       }
     }

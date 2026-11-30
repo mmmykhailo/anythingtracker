@@ -46,6 +46,7 @@ export async function exportData(): Promise<ExportData> {
             comment: entry.comment,
             createdAt: entry.createdAt.toISOString(),
             deletedAt: entry.deletedAt?.toISOString(),
+            sourceEntryId: entry.sourceEntryId,
           })),
         };
       })
