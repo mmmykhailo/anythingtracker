@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.16] - 2026-11-30
+
+### Changes
+
+- fix: delete parent copies with child entries and fix history totals (#110) (c9b5da3)
+- make data replace safe across sync and fix gist sync for files over 1mb (#109) (6b385a1)
+- add merge or replace choice when importing data (#108) (705b198)
+- fix UUID generation on insecure mobile origins (#105) (e8c7034)
+
+
 ## [1.0.15] - 2026-07-08
 
 ### Changes
