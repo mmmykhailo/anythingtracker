@@ -1,11 +1,13 @@
 import {
-  clearAllData,
   saveTrackerWithId,
   getLastChangeDate,
   setLastChangeDate,
   getDB,
+  REPLACED_AT_KEY,
 } from "../db";
+import type { TrackerType } from "../trackers";
 import type { ExportData } from "./types";
+import { assertImportIntegrity } from "./validate";
 
 /**
  * Import data from JSON
@@ -25,61 +27,142 @@ export async function importData(
 }
 
 /**
- * Clear existing data and replace with imported data
+ * Clear existing data and replace with imported data.
+ *
+ * Runs in a single IndexedDB transaction: if anything fails, nothing is
+ * cleared and existing data stays as it was.
  */
 async function clearAndReplace(exportData: ExportData): Promise<void> {
-  await clearAllData();
+  assertImportIntegrity(exportData);
 
-  if (exportData.lastChangeDate) {
-    await setLastChangeDate(new Date(exportData.lastChangeDate));
-  }
+  const db = await getDB();
+  const tx = db.transaction(
+    ["trackers", "entries", "entry_tags", "metadata"],
+    "readwrite"
+  );
+  const trackers = tx.objectStore("trackers");
+  const entries = tx.objectStore("entries");
+  const entryTags = tx.objectStore("entry_tags");
+  const metadata = tx.objectStore("metadata");
 
-  for (const trackerData of exportData.trackers) {
-    await saveTrackerWithId(
-      {
-        id: trackerData.id,
-        title: trackerData.title,
-        type: trackerData.type as any,
-        isNumber: trackerData.isNumber,
-        goal: trackerData.goal,
-        parentId: trackerData.parentId,
-        deletedAt: trackerData.deletedAt
-          ? new Date(trackerData.deletedAt)
-          : undefined,
-        updatedAt: trackerData.updatedAt
-          ? new Date(trackerData.updatedAt)
-          : undefined,
-      },
-      true
+  const writes: Promise<unknown>[] = [];
+
+  try {
+    writes.push(
+      trackers.clear(),
+      entries.clear(),
+      entryTags.clear(),
+      metadata.put({
+        key: "lastChangeDate",
+        value: (exportData.lastChangeDate
+          ? new Date(exportData.lastChangeDate)
+          : new Date()
+        ).toISOString(),
+      }),
+      exportData.replacedAt
+        ? metadata.put({
+            key: REPLACED_AT_KEY,
+            value: new Date(exportData.replacedAt).toISOString(),
+          })
+        : metadata.delete(REPLACED_AT_KEY)
     );
 
-    for (const entry of trackerData.entries) {
-      const db = await getDB();
-      await db.put("entries", {
-        id: entry.id,
-        trackerId: trackerData.id,
-        date: entry.date,
-        value: entry.value,
-        comment: entry.comment,
-        createdAt: new Date(entry.createdAt),
-        deletedAt: entry.deletedAt ? new Date(entry.deletedAt) : undefined,
-      });
-    }
-  }
+    for (const trackerData of exportData.trackers) {
+      writes.push(
+        trackers.put({
+          id: trackerData.id,
+          title: trackerData.title,
+          type: trackerData.type as TrackerType,
+          isNumber: trackerData.isNumber,
+          goal: trackerData.goal,
+          parentId: trackerData.parentId,
+          values: {},
+          deletedAt: trackerData.deletedAt
+            ? new Date(trackerData.deletedAt)
+            : undefined,
+          updatedAt: trackerData.updatedAt
+            ? new Date(trackerData.updatedAt)
+            : new Date(),
+        })
+      );
 
-  // Import tags (if present in export data)
-  if (exportData.tags) {
-    const db = await getDB();
-    for (const tag of exportData.tags) {
-      await db.put("entry_tags", {
-        id: tag.id,
-        entryId: tag.entryId,
-        trackerId: tag.trackerId,
-        tagName: tag.tagName,
-        tagNameWithOriginalCasing: tag.tagNameWithOriginalCasing || tag.tagName,
-      });
+      for (const entry of trackerData.entries) {
+        writes.push(
+          entries.put({
+            id: entry.id,
+            trackerId: trackerData.id,
+            date: entry.date,
+            value: entry.value,
+            comment: entry.comment,
+            createdAt: new Date(entry.createdAt),
+            deletedAt: entry.deletedAt ? new Date(entry.deletedAt) : undefined,
+          })
+        );
+      }
     }
+
+    for (const tag of exportData.tags ?? []) {
+      writes.push(
+        entryTags.put({
+          id: tag.id,
+          entryId: tag.entryId,
+          trackerId: tag.trackerId,
+          tagName: tag.tagName,
+          tagNameWithOriginalCasing:
+            tag.tagNameWithOriginalCasing || tag.tagName,
+        })
+      );
+    }
+
+    await Promise.all([...writes, tx.done]);
+  } catch (error) {
+    // A request can fail synchronously (e.g. DataCloneError) before the
+    // transaction knows about it: abort explicitly so nothing is committed
+    try {
+      tx.abort();
+    } catch {
+      // Already aborted
+    }
+    // Swallow the resulting AbortErrors of pending requests
+    await Promise.allSettled([...writes, tx.done]);
+    throw error;
   }
+}
+
+/**
+ * Keep only changes made after `since`: trackers created/updated/deleted and
+ * entries created/deleted after that moment. Used to carry over work done
+ * after a replace without bringing back data the replace removed.
+ */
+export function filterChangesSince(
+  exportData: ExportData,
+  since: Date
+): ExportData {
+  const after = (iso?: string) => iso !== undefined && new Date(iso) > since;
+
+  const trackers = exportData.trackers
+    .map((tracker) => ({
+      ...tracker,
+      entries: tracker.entries.filter(
+        (entry) => after(entry.createdAt) || after(entry.deletedAt)
+      ),
+    }))
+    .filter(
+      (tracker) =>
+        tracker.entries.length > 0 ||
+        after(tracker.updatedAt) ||
+        after(tracker.deletedAt)
+    );
+
+  const entryIds = new Set(
+    trackers.flatMap((tracker) => tracker.entries.map((entry) => entry.id))
+  );
+
+  return {
+    ...exportData,
+    trackers,
+    tags: (exportData.tags ?? []).filter((tag) => entryIds.has(tag.entryId)),
+  };
 }
 
 /**

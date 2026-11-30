@@ -1,4 +1,4 @@
-import { getLastChangeDate, getDB } from "../db";
+import { getLastChangeDate, getReplacedAt, getDB } from "../db";
 import { APP_VERSION } from "../version";
 import type { ExportData } from "./types";
 
@@ -7,6 +7,7 @@ import type { ExportData } from "./types";
  */
 export async function exportData(): Promise<ExportData> {
   const lastChangeDate = await getLastChangeDate();
+  const replacedAt = await getReplacedAt();
   const db = await getDB();
 
   // Get ALL trackers (including deleted ones)
@@ -19,6 +20,7 @@ export async function exportData(): Promise<ExportData> {
     version: APP_VERSION,
     exportDate: new Date().toISOString(),
     lastChangeDate: lastChangeDate?.toISOString(),
+    replacedAt: replacedAt?.toISOString(),
     trackers: await Promise.all(
       allTrackers.map(async (tracker) => {
         // Get ALL entries for this tracker (including deleted ones)

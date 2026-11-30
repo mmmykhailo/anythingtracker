@@ -16,6 +16,8 @@ export interface GistResponse {
       raw_url: string;
       size: number;
       content: string;
+      /** Set when content is cut at ~1MB; full file is at raw_url */
+      truncated?: boolean;
     };
   };
   description: string;

@@ -1,19 +1,16 @@
 import {
   createContext,
   useContext,
-  useState,
   useEffect,
   useMemo,
   type ReactNode,
 } from "react";
 import {
-  isSyncConfigured,
-  isEncryptionEnabled,
-} from "~/lib/github-gist-sync";
-import {
   useSyncState,
   useSyncScheduler,
   useDataChangeSync,
+  useSyncConfiguration,
+  useSettingsChangeSync,
 } from "./sync-hooks";
 import type { SyncState } from "~/lib/sync";
 
@@ -28,31 +25,28 @@ interface SyncContextValue {
 const SyncContext = createContext<SyncContextValue | undefined>(undefined);
 
 export function SyncProvider({ children }: { children: ReactNode }) {
-  const [isConfigured, setIsConfigured] = useState(false);
-  const encryptionEnabled = useMemo(
-    () => isEncryptionEnabled(),
-    [isConfigured]
-  );
+  const { isConfigured, encryptionEnabled, settingsVersion } =
+    useSyncConfiguration();
 
   // Use extracted hooks
   const { syncState, isRevalidating, handleSync, loadLastSyncTime } =
     useSyncState();
 
-  // Initialize configuration
+  // Load last sync time once sync is (or becomes) configured
   useEffect(() => {
-    const configured = isSyncConfigured();
-    setIsConfigured(configured);
-
-    if (configured) {
+    if (isConfigured) {
       loadLastSyncTime();
     }
-  }, [loadLastSyncTime]);
+  }, [isConfigured, loadLastSyncTime]);
 
   // Schedule periodic auto-sync
   useSyncScheduler(handleSync, isConfigured);
 
   // Sync on data changes
   useDataChangeSync(handleSync, isConfigured);
+
+  // Sync right after sync settings are saved or changed
+  useSettingsChangeSync(handleSync, isConfigured, settingsVersion);
 
   const contextValue = useMemo(
     () => ({

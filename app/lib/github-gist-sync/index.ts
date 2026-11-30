@@ -27,6 +27,8 @@ export type {
 export {
   uploadJsonToGist,
   downloadJsonFromGist,
+  fetchGistFile,
+  type GistDownloadResult,
   createJsonGist,
   deleteFileFromGist,
   listGistFiles,

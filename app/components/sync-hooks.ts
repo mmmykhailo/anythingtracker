@@ -1,7 +1,15 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useRevalidator } from "react-router";
 import { performSync } from "~/lib/sync";
-import { shouldAutoSync } from "~/lib/github-gist-sync";
+import {
+  shouldAutoSync,
+  isSyncConfigured,
+  isEncryptionEnabled,
+} from "~/lib/github-gist-sync";
+import {
+  SYNC_SETTINGS_CHANGE_EVENT,
+  isSyncSettingsKey,
+} from "~/lib/user-settings";
 import {
   useDebouncedDataChangeListener,
   type DebouncedChangeEvent,
@@ -151,4 +159,62 @@ export function useDataChangeSync(
     ),
     [isConfigured, handleSync]
   );
+}
+
+/**
+ * Tracks whether sync is configured, following changes made in this tab
+ * (e.g. saving GitHub sync settings) and in other tabs.
+ *
+ * @returns isConfigured, encryptionEnabled, and settingsVersion which
+ *   increments on every settings change (0 until the first change after mount)
+ */
+export function useSyncConfiguration() {
+  const [isConfigured, setIsConfigured] = useState(false);
+  const [encryptionEnabled, setEncryptionEnabled] = useState(false);
+  const [settingsVersion, setSettingsVersion] = useState(0);
+
+  useEffect(() => {
+    const readSettings = () => {
+      setIsConfigured(isSyncConfigured());
+      setEncryptionEnabled(isEncryptionEnabled());
+    };
+    readSettings();
+
+    const handleChange = () => {
+      readSettings();
+      setSettingsVersion((version) => version + 1);
+    };
+    const handleStorage = (event: StorageEvent) => {
+      // Ignore unrelated keys and synthetic "storage" events without a key
+      if (isSyncSettingsKey(event.key)) handleChange();
+    };
+
+    window.addEventListener(SYNC_SETTINGS_CHANGE_EVENT, handleChange);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(SYNC_SETTINGS_CHANGE_EVENT, handleChange);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
+
+  return { isConfigured, encryptionEnabled, settingsVersion };
+}
+
+/**
+ * Hook to sync right after sync settings change (e.g. a new token or Gist ID
+ * was saved), without waiting for a page reload or the periodic sync
+ */
+export function useSettingsChangeSync(
+  handleSync: () => Promise<void>,
+  isConfigured: boolean,
+  settingsVersion: number
+) {
+  // Keep the latest handler without re-running the effect when it changes
+  const handleSyncRef = useRef(handleSync);
+  handleSyncRef.current = handleSync;
+
+  useEffect(() => {
+    if (settingsVersion === 0 || !isConfigured) return;
+    handleSyncRef.current();
+  }, [settingsVersion, isConfigured]);
 }

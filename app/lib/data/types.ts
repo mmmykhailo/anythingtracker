@@ -2,6 +2,11 @@ export interface ExportData {
   version: string;
   exportDate: string;
   lastChangeDate?: string;
+  /**
+   * Set when data was replaced (not merged) as a whole. Synced devices compare
+   * it to decide whether to drop data from before the replace instead of merging.
+   */
+  replacedAt?: string;
   trackers: Array<{
     id: string;
     title: string;
